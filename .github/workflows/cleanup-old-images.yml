@@ -1,13 +1,14 @@
 name: Cleanup Old Container Images
 
-# 每周清理过期的 GHCR 镜像版本：保留 latest 和最近 N 个正式 release，
+# 每周清理过期的 GHCR 镜像版本：保留 latest 和最近 N 个版本，
 # 删除更早的 tagged 版本以及长期未引用的无 tag 子清单。
+# 本仓库没有 GitHub Release，因此回退到最新的 v* tag。
 
 on:
   workflow_dispatch:
     inputs:
       keep_releases:
-        description: '保留最近几个正式 release（默认 2）'
+        description: '保留最近几个版本（默认 2）'
         required: false
         default: '2'
         type: string
@@ -32,6 +33,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
       - name: Delete stale image versions
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,8 +59,7 @@ jobs:
           releases="$(gh release list --repo "$GITHUB_REPOSITORY" --limit "$keep_releases" --json tagName --jq '.[].tagName')"
           if [ -z "$releases" ]; then
             echo "No GitHub Releases found; falling back to the newest v* tags."
-            releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name' \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | sort -V -r | head -n "$keep_releases")"
+            releases="$(git tag --list 'v*' --sort=-v:refname | head -n "$keep_releases")"
           fi
           if [ -z "$releases" ]; then
             echo "::error::No releases or version tags found; refusing to delete image versions."
@@ -71,7 +77,11 @@ jobs:
           echo "Preserving tags:"
           cat "$keep_file"
 
-          oldest_release_epoch="$(gh release list --repo "$GITHUB_REPOSITORY" --limit "$keep_releases" --json publishedAt --jq '.[].publishedAt' | sort | head -1 | xargs -r -I{} date -d {} +%s 2>/dev/null || true)"
+          oldest_release_epoch="$(gh release list --repo "$GITHUB_REPOSITORY" --limit "$keep_releases" --json publishedAt --jq '.[].publishedAt' 2>/dev/null | sort | head -1 | xargs -r -I{} date -d {} +%s 2>/dev/null || true)"
+          if [ -z "${oldest_release_epoch:-}" ]; then
+            oldest_release_epoch="$(for tag in $releases; do git log -1 --format=%ct "$tag" 2>/dev/null || true; done | sort -n | head -1)"
+          fi
+
           cutoff=0
           if [ "$untagged_days" -gt 0 ] && [ "${oldest_release_epoch:-0}" -gt 0 ]; then
             cutoff=$(( $(date -u +%s) - untagged_days * 86400 ))
