@@ -51,7 +51,12 @@ jobs:
 
           releases="$(gh release list --repo "$GITHUB_REPOSITORY" --limit "$keep_releases" --json tagName --jq '.[].tagName')"
           if [ -z "$releases" ]; then
-            echo "::error::No releases found; refusing to delete image versions."
+            echo "No GitHub Releases found; falling back to the newest v* tags."
+            releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | sort -V -r | head -n "$keep_releases")"
+          fi
+          if [ -z "$releases" ]; then
+            echo "::error::No releases or version tags found; refusing to delete image versions."
             exit 1
           fi
 
